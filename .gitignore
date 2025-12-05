@@ -1,0 +1,64 @@
+# Node.js
+node_modules/
+npm-debug.log
+yarn-error.log
+*.tgz
+
+# Environment
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Python
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.Python
+
+# AWS
+.aws-credentials
+aws_credentials.json
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs
+logs/
+*.log
+
+# Testing & Results
+results/
+locust/results/
+load_test_*.csv
+*.csv
+
+# Docker
+.dockerignore
+docker-compose.override.yml
+
+# Temporary
+tmp/
+temp/
+*.tmp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets (be careful!)
+.env.production
+secrets.json
+token.jwt

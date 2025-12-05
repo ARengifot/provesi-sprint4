@@ -1,0 +1,290 @@
+ElastiCache Redis Cluster Creation Instructions
+================================================
+
+This document provides step-by-step instructions to create an ElastiCache Redis cluster
+for the tracking-service in AWS. You can use either the AWS Console or AWS CLI.
+
+## Prerequisites
+- AWS Account with appropriate permissions
+- VPC and Subnet already configured (or use default VPC)
+- Security group allowing inbound 6379 (Redis port)
+
+## Option 1: Using AWS Console (Recommended for Beginners)
+
+### Step 1: Navigate to ElastiCache
+1. Open AWS Console: https://console.aws.amazon.com
+2. Search for "ElastiCache" in the search bar
+3. Click "ElastiCache" from the results
+4. In left sidebar, click "Clusters" (or "Redis") depending on console version
+
+### Step 2: Create New Cluster
+1. Click "Create cluster" or "Create Redis cluster" button
+2. Select "Redis" as engine (should be default)
+3. Choose compatibility mode:
+   - Select "Redis 7.0" or later
+   - Check "Cluster Mode disabled" (simpler, single node sufficient for testing)
+
+### Step 3: Configure Cluster Details
+1. **Cluster identifier**: Enter `provesi-tracking-redis`
+2. **Engine version**: Select `7.0.x` or later
+3. **Node type**: Select `cache.t3.micro` (free tier eligible, good for testing)
+4. **Number of replicas**: Set to 0 (or 1 for HA in production)
+
+### Step 4: Set Availability and Durability
+1. **Multi-AZ with automatic failover**: Disabled (for testing)
+2. **Automatic backups**: Disabled (can enable in production)
+3. **Backup retention**: 0 days
+
+### Step 5: Configure Network and Security
+1. **Subnet group**: 
+   - If none exists, click "Create new" 
+   - Name: `provesi-subnet-group`
+   - VPC: Select your VPC (default is fine)
+   - Availability Zone subnets: Select at least 1 subnet
+   - Click "Create"
+   
+   Then select the newly created `provesi-subnet-group`
+
+2. **Security group**:
+   - Click "Create new security group"
+   - Name: `provesi-redis-sg`
+   - VPC: Select same VPC as subnet group
+   - Click "Create"
+   - After creation, edit inbound rules to allow port 6379 from your EC2 security group
+
+### Step 6: Additional Settings
+1. **Parameter group**: Default is fine
+2. **Notification SNS topic**: Leave empty (optional)
+3. **Log delivery**: Can enable for debugging (optional)
+
+### Step 7: Create
+1. Review all settings
+2. Click "Create cluster"
+3. Wait for cluster to reach "Available" status (5-10 minutes)
+
+### Step 8: Get Endpoint
+1. Once "Available", click cluster name to view details
+2. Copy the **Primary Endpoint** (format: `provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com:6379`)
+3. This is your `REDIS_ENDPOINT` for the tracking-service
+
+### Step 9: Configure Security Group
+1. Go to EC2 → Security Groups
+2. Find `provesi-redis-sg` (created for Redis)
+3. Edit inbound rules:
+   - Click "Add rule"
+   - Type: Custom TCP
+   - Port range: 6379
+   - Source: Select the security group of your tracking-service EC2 instance
+   - Click "Save rules"
+
+---
+
+## Option 2: Using AWS CLI
+
+### Prerequisites
+- AWS CLI configured with credentials
+- Region set (e.g., `us-east-1`)
+
+### Step 1: Create Subnet Group (if not exists)
+
+```bash
+# Substitute your VPC subnets
+aws elasticache create-cache-subnet-group \
+  --cache-subnet-group-name provesi-subnet-group \
+  --cache-subnet-group-description "Subnet group for provesi tracking service" \
+  --subnet-ids subnet-xxxxx subnet-yyyyy \
+  --region us-east-1
+```
+
+Example output:
+```
+{
+    "CacheSubnetGroup": {
+        "CacheSubnetGroupName": "provesi-subnet-group",
+        "CacheSubnetGroupDescription": "Subnet group for provesi tracking service",
+        "VpcId": "vpc-xxxxx",
+        "Subnets": [...]
+    }
+}
+```
+
+### Step 2: Create Security Group (if not exists)
+
+```bash
+# Create security group allowing port 6379
+AWS_VPC_ID=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+
+aws ec2 create-security-group \
+  --group-name provesi-redis-sg \
+  --description "Security group for Redis ElastiCache" \
+  --vpc-id $AWS_VPC_ID \
+  --region us-east-1
+```
+
+Example output:
+```
+{
+    "GroupId": "sg-xxxxx"
+}
+```
+
+### Step 3: Authorize Inbound Rule
+
+```bash
+# Replace sg-tracking with your tracking-service EC2 security group
+TRACKING_SG="sg-xxxxx"
+REDIS_SG="sg-yyyyy"
+
+aws ec2 authorize-security-group-ingress \
+  --group-id $REDIS_SG \
+  --protocol tcp \
+  --port 6379 \
+  --source-group $TRACKING_SG \
+  --region us-east-1
+```
+
+### Step 4: Create Redis Cluster
+
+```bash
+aws elasticache create-cache-cluster \
+  --cache-cluster-id provesi-tracking-redis \
+  --engine redis \
+  --cache-node-type cache.t3.micro \
+  --engine-version 7.0 \
+  --num-cache-nodes 1 \
+  --cache-subnet-group-name provesi-subnet-group \
+  --security-group-ids sg-yyyyy \
+  --auto-minor-version-upgrade \
+  --tags Key=Environment,Value=provesi Key=Experiment,Value=ASR-S4 \
+  --region us-east-1
+```
+
+Example output:
+```
+{
+    "CacheCluster": {
+        "CacheClusterId": "provesi-tracking-redis",
+        "CacheNodeType": "cache.t3.micro",
+        "Engine": "redis",
+        "CacheClusterStatus": "creating",
+        ...
+    }
+}
+```
+
+### Step 5: Wait for Cluster to be Available
+
+```bash
+aws elasticache wait cache-cluster-available \
+  --cache-cluster-id provesi-tracking-redis \
+  --region us-east-1
+```
+
+### Step 6: Get Endpoint
+
+```bash
+aws elasticache describe-cache-clusters \
+  --cache-cluster-id provesi-tracking-redis \
+  --show-cache-node-info \
+  --region us-east-1 \
+  --query 'CacheClusters[0].CacheNodes[0].Endpoint'
+```
+
+Example output:
+```
+{
+    "Address": "provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com",
+    "Port": 6379
+}
+```
+
+This is your `REDIS_ENDPOINT: provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com`
+
+---
+
+## Verification
+
+Test connection from EC2 instance:
+
+```bash
+# SSH into your tracking-service EC2 instance
+ssh -i your-key.pem ec2-user@tracking-instance-ip
+
+# Install Redis client
+sudo yum install -y redis
+
+# Test connection (replace with your endpoint)
+redis-cli -h provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com -p 6379 ping
+
+# Expected response: PONG
+```
+
+---
+
+## Environment Variables for Tracking Service
+
+Once cluster is available, set these environment variables:
+
+```bash
+export REDIS_ENDPOINT=provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com
+export REDIS_PORT=6379
+```
+
+Use in tracking-service `.env` file:
+```
+REDIS_ENDPOINT=provesi-tracking-redis.xxxxx.ng.0001.use1.cache.amazonaws.com
+REDIS_PORT=6379
+```
+
+---
+
+## Cleanup
+
+To delete the cluster when done with experiments:
+
+### Console
+1. ElastiCache → Clusters
+2. Select `provesi-tracking-redis`
+3. Click "Delete"
+4. Confirm deletion
+
+### CLI
+```bash
+aws elasticache delete-cache-cluster \
+  --cache-cluster-id provesi-tracking-redis \
+  --region us-east-1
+```
+
+---
+
+## Troubleshooting
+
+### Connection Refused
+- Verify cluster status is "Available"
+- Check security group inbound rules allow port 6379
+- Confirm source security group (tracking-service) is correctly referenced
+- Try from tracking instance: `redis-cli -h <endpoint> -p 6379 ping`
+
+### Endpoint Not Reachable
+- Ensure EC2 instance and Redis are in same VPC or VPC peering configured
+- Check subnet group configuration matches VPC
+
+### High Latency
+- Consider node type if using micro for heavy load (upgrade to cache.t3.small)
+- Check network path and security group rules
+- Monitor AWS CloudWatch metrics for Redis cluster
+
+---
+
+## Production Considerations
+
+For production use:
+1. Enable Multi-AZ with automatic failover
+2. Enable automatic backups (retention: 7+ days)
+3. Use larger node types (cache.r6g.large or higher)
+4. Enable cluster mode for sharding across multiple nodes
+5. Use parameter groups with appropriate settings
+6. Enable Enhanced Monitoring
+7. Consider reserved instances for cost optimization
+
+For ASR-S4-2 (Latency Testing), cache.t3.micro is sufficient for generating load testing data.

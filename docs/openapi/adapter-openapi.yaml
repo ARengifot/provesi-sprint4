@@ -1,0 +1,433 @@
+openapi: 3.0.0
+info:
+  title: PROVESI Tracking Service API
+  description: |
+    Tracking Service API for ASR-S4 experiments (Latency & Security).
+    Implements cache-aside pattern with DynamoDB and Redis.
+    
+    For ASR-S4-2 (Latency): Measures response time with/without caching
+    For ASR-S4-3 (Security): Tests authentication and WAF protection
+  version: 1.0.0
+  contact:
+    name: PROVESI Team
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: http://{tracking-service-ip}:8080
+    description: EC2 tracking service
+    variables:
+      tracking-service-ip:
+        default: "10.0.0.1"
+        description: Tracking service EC2 public or private IP
+  - url: https://{api-gateway-id}.execute-api.{region}.amazonaws.com/prod
+    description: AWS API Gateway with Cognito authorizer (ASR-S4-3)
+    variables:
+      api-gateway-id:
+        default: "xxxxx"
+      region:
+        default: "us-east-1"
+
+paths:
+  /health:
+    get:
+      summary: Health Check
+      description: |
+        Verify service availability and connectivity.
+        No authentication required.
+        
+        Response times should be < 10ms.
+      operationId: healthCheck
+      tags:
+        - Health
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+                  service:
+                    type: string
+                    example: "tracking-service"
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: "2024-01-15T10:30:45.123Z"
+
+  /track/{id}:
+    get:
+      summary: Retrieve Tracking Record
+      description: |
+        Get a tracking record by ID using cache-aside pattern.
+        
+        **Cache-Aside Logic:**
+        1. Try Redis cache (fast, <10ms if hit)
+        2. If miss, query DynamoDB
+        3. Set Redis cache with 60s TTL
+        4. Return combined response with source and timing
+        
+        **ASR-S4-2 Metrics:**
+        - Cache hits: <10ms (p95)
+        - Cache misses: 50-150ms (p95)
+        - Improvement: 5-15x faster
+        
+        **ASR-S4-3 Security:**
+        - Requires valid Cognito JWT in Authorization header
+        - Returns 401 without authentication
+      operationId: getTracking
+      tags:
+        - Tracking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Tracking record identifier
+          schema:
+            type: string
+            example: "T1"
+        - name: Authorization
+          in: header
+          description: Cognito JWT token (ASR-S4-3 only)
+          schema:
+            type: string
+            example: "Bearer eyJhbGc..."
+      responses:
+        '200':
+          description: Record found (cache or database)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  source:
+                    type: string
+                    enum: [cache, dynamodb]
+                    description: |
+                      - "cache": Redis cache hit (fast)
+                      - "dynamodb": Database miss, populated cache
+                    example: "cache"
+                  data:
+                    $ref: '#/components/schemas/TrackingRecord'
+                  responseTime:
+                    type: integer
+                    description: Response time in milliseconds
+                    example: 5
+        '401':
+          description: Unauthorized - missing or invalid token (ASR-S4-3)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Unauthorized"
+        '404':
+          description: Record not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  error:
+                    type: string
+                    example: "Record not found"
+                  responseTime:
+                    type: integer
+                    example: 45
+        '429':
+          description: Too Many Requests - rate limited (ASR-S4-3)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Request rate exceeded"
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  error:
+                    type: string
+                    example: "Internal server error"
+
+  /track:
+    post:
+      summary: Create or Update Tracking Record
+      description: |
+        Create a new tracking record or update existing one.
+        
+        **Behavior:**
+        1. Write to DynamoDB (persistent storage)
+        2. Set Redis cache with 60s TTL (fast reads)
+        3. Return record ID and response time
+        
+        **ASR-S4-2 Metrics:**
+        - Write latency: 30-80ms (p95)
+        - Includes DynamoDB write + Redis cache
+        
+        **ASR-S4-3 Security:**
+        - Requires valid Cognito JWT
+        - WAF validates payload for attacks
+        - Rate limiting applies
+      operationId: createTracking
+      tags:
+        - Tracking
+      parameters:
+        - name: Authorization
+          in: header
+          description: Cognito JWT token (ASR-S4-3 only)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  description: Record identifier (optional, generated if omitted)
+                  example: "T1"
+                payload:
+                  type: object
+                  description: Arbitrary JSON payload (sensor data, metrics, etc.)
+                  example:
+                    sensor_type: "temperature"
+                    value: 25.5
+                    location: "zone_a"
+                    timestamp: 1705316445000
+              required:
+                - payload
+      responses:
+        '201':
+          description: Record created/updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  id:
+                    type: string
+                    description: Record ID (generated or provided)
+                    example: "T1"
+                  message:
+                    type: string
+                    example: "Record created/updated successfully"
+                  responseTime:
+                    type: integer
+                    description: Response time in milliseconds
+                    example: 52
+        '400':
+          description: Bad request - invalid payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  error:
+                    type: string
+        '401':
+          description: Unauthorized - missing or invalid token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Unauthorized"
+        '403':
+          description: Forbidden - WAF blocked request (ASR-S4-3)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Request blocked by WAF"
+        '429':
+          description: Rate limited (ASR-S4-3)
+        '500':
+          description: Server error
+
+  /stats:
+    get:
+      summary: Service Statistics
+      description: |
+        Get current service status and connectivity information.
+        Useful for debugging configuration issues.
+      operationId: getStats
+      tags:
+        - Health
+      responses:
+        '200':
+          description: Service statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  redis_connected:
+                    type: boolean
+                    description: Redis connectivity status
+                    example: true
+                  dynamodb_table:
+                    type: string
+                    example: "tracking"
+                  aws_region:
+                    type: string
+                    example: "us-east-1"
+                  timestamp:
+                    type: string
+                    format: date-time
+
+components:
+  schemas:
+    TrackingRecord:
+      type: object
+      description: Complete tracking record from database
+      properties:
+        id:
+          type: string
+          description: Unique record identifier
+          example: "T1"
+        payload:
+          type: object
+          description: Application-specific data payload
+          example:
+            sensor_type: "temperature"
+            value: 25.5
+            location: "zone_a"
+        timestamp:
+          type: string
+          format: date-time
+          description: Record creation/update timestamp
+          example: "2024-01-15T10:30:45.123Z"
+        ttl:
+          type: integer
+          description: DynamoDB TTL epoch time (for auto-expiration)
+          example: 1705402845
+
+  securitySchemes:
+    CognitoAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        Cognito JWT token (ASR-S4-3 only).
+        
+        **Required format:** `Bearer <ID_TOKEN>`
+        
+        **How to obtain:**
+        ```bash
+        aws cognito-idp admin-initiate-auth \
+          --user-pool-id <POOL_ID> \
+          --client-id <CLIENT_ID> \
+          --auth-flow ADMIN_NO_SRP_AUTH \
+          --auth-parameters \
+            USERNAME=testuser@provesi.local \
+            PASSWORD=TestPassword123!
+        ```
+        
+        **Token lifetime:** 1 hour default (configurable in Cognito pool)
+
+security:
+  - CognitoAuth: []  # Optional for most endpoints, required for {prod} stage
+
+tags:
+  - name: Health
+    description: Health check and diagnostics
+  - name: Tracking
+    description: Core tracking endpoints (GET/POST records)
+
+x-amazon-apigateway-cors:
+  allowedHeaders:
+    - "Content-Type"
+    - "Authorization"
+  allowedMethods:
+    - "GET"
+    - "POST"
+    - "OPTIONS"
+  allowedOrigins:
+    - "*"  # Restrict in production
+  maxAge: 3600
+
+x-asr-s4-2-latency:
+  description: |
+    ASR-S4-2 Performance Metrics
+    
+    Expected latencies (p95):
+    - GET /track/:id (cache hit): < 10ms
+    - GET /track/:id (cache miss): 50-150ms
+    - POST /track: 30-80ms
+    
+    Test with Locust: See locust/README.md
+  load-test:
+    users: 100-500
+    duration: 5-10 minutes
+    rps-target: 1000+
+
+x-asr-s4-3-security:
+  description: |
+    ASR-S4-3 Security Tests
+    
+    Authentication:
+    - GET without token → 401
+    - GET with invalid token → 401
+    - GET with valid token → 200
+    
+    Rate Limiting (WAF):
+    - 0-2000 requests/5min → 200 OK
+    - >2000 requests/5min → 429 Too Many Requests
+    
+    Attack Prevention:
+    - SQL injection payload → 403 Forbidden
+    - XSS payload → 403 Forbidden
+    - Malformed requests → 403 Forbidden
+
+x-adapter-implementation:
+  description: |
+    This OpenAPI specification defines the contract for adapters
+    interacting with the PROVESI Tracking Service.
+    
+    Adapters should:
+    1. Support both authenticated (ASR-S4-3) and unauthenticated (ASR-S4-2) modes
+    2. Implement retry logic for transient failures
+    3. Handle rate limiting (429) gracefully
+    4. Log response times for performance analysis
+    5. Respect response source (cache vs database)
+    
+    See: docs/openapi/ for additional patterns and examples

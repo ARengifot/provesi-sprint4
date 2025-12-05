@@ -1,0 +1,182 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template for Cognito User Pool and App Client (ASR-S4-3 Security)'
+
+Parameters:
+  UserPoolName:
+    Type: String
+    Default: provesi-tracking-pool
+    Description: Name of the Cognito User Pool
+    MinLength: 1
+    MaxLength: 128
+  
+  AppClientName:
+    Type: String
+    Default: tracking-app
+    Description: Name of the app client
+    MinLength: 1
+    MaxLength: 128
+  
+  EmailAddress:
+    Type: String
+    Default: admin@provesi.local
+    Description: Email address for test user
+    AllowedPattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+  
+  Environment:
+    Type: String
+    Default: provesi
+    Description: Environment name for tagging
+
+Resources:
+  # Cognito User Pool
+  TrackingUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Ref UserPoolName
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+        - Name: name
+          AttributeDataType: String
+          Mutable: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      MfaConfiguration: OFF
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforUpdate:
+          - email
+      Tags:
+        Environment: !Ref Environment
+        Experiment: ASR-S4
+        Component: SecurityTesting
+
+  # App Client
+  TrackingAppClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Ref AppClientName
+      UserPoolId: !Ref TrackingUserPool
+      GenerateSecret: true
+      AllowedOAuthFlows:
+        - code
+        - implicit
+      AllowedOAuthScopes:
+        - openid
+        - profile
+        - email
+      AllowedOAuthFlowsUserPoolClient: true
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_ADMIN_USER_PASSWORD_AUTH
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs:
+        - 'http://localhost:8080/callback'
+        - 'http://localhost:3000/callback'
+      LogoutURLs:
+        - 'http://localhost:8080/logout'
+        - 'http://localhost:3000/logout'
+      AllowedOAuthFlowsUserPoolClient: true
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: hours
+        IdToken: hours
+        RefreshToken: days
+
+  # Test User
+  TestUser:
+    Type: AWS::Cognito::UserPoolUser
+    Properties:
+      UserPoolId: !Ref TrackingUserPool
+      Username: !Ref EmailAddress
+      UserAttributes:
+        - Name: email
+          Value: !Ref EmailAddress
+        - Name: email_verified
+          Value: 'true'
+      MessageAction: SUPPRESS
+
+  # User Pool Domain (for hosted UI - optional)
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub '${UserPoolName}-${AWS::AccountId}'
+      UserPoolId: !Ref TrackingUserPool
+
+Outputs:
+  UserPoolId:
+    Description: ID of the Cognito User Pool
+    Value: !Ref TrackingUserPool
+    Export:
+      Name: !Sub '${Environment}-cognito-user-pool-id'
+  
+  UserPoolArn:
+    Description: ARN of the Cognito User Pool
+    Value: !GetAtt TrackingUserPool.Arn
+    Export:
+      Name: !Sub '${Environment}-cognito-user-pool-arn'
+  
+  AppClientId:
+    Description: Client ID for the app
+    Value: !Ref TrackingAppClient
+    Export:
+      Name: !Sub '${Environment}-cognito-app-client-id'
+  
+  UserPoolProviderName:
+    Description: Provider name for Cognito
+    Value: !Sub 'cognito-idp.${AWS::Region}.amazonaws.com/${TrackingUserPool}:${TrackingAppClient}'
+  
+  UserPoolDomainName:
+    Description: Domain name for hosted UI
+    Value: !Sub '${UserPoolName}-${AWS::AccountId}'
+  
+  HostedUIUrl:
+    Description: URL for Cognito hosted UI
+    Value: !Sub 'https://${UserPoolName}-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com/login?client_id=${TrackingAppClient}&response_type=code&redirect_uri=http://localhost:8080/callback'
+  
+  TestUserEmail:
+    Description: Email of test user
+    Value: !Ref EmailAddress
+
+# How to Deploy:
+# aws cloudformation create-stack \
+#   --stack-name provesi-cognito-pool \
+#   --template-body file://cognito-template.yaml \
+#   --parameters \
+#     ParameterKey=UserPoolName,ParameterValue=provesi-tracking-pool \
+#     ParameterKey=AppClientName,ParameterValue=tracking-app \
+#     ParameterKey=EmailAddress,ParameterValue=admin@provesi.local \
+#     ParameterKey=Environment,ParameterValue=provesi \
+#   --region us-east-1 \
+#   --capabilities CAPABILITY_NAMED_IAM
+#
+# Watch deployment:
+# aws cloudformation describe-stacks \
+#   --stack-name provesi-cognito-pool \
+#   --region us-east-1 \
+#   --query 'Stacks[0].StackStatus'
+#
+# Get outputs:
+# aws cloudformation describe-stacks \
+#   --stack-name provesi-cognito-pool \
+#   --region us-east-1 \
+#   --query 'Stacks[0].Outputs'

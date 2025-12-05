@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template to create DynamoDB table for tracking service (ASR-S4)'
+
+Parameters:
+  TableName:
+    Type: String
+    Default: tracking
+    Description: Name of the DynamoDB table
+    MinLength: 3
+    MaxLength: 255
+    AllowedPattern: '^[a-zA-Z0-9_.-]*$'
+  
+  Environment:
+    Type: String
+    Default: provesi
+    Description: Environment name for tagging
+    AllowedValues:
+      - provesi
+      - test
+      - production
+
+Resources:
+  TrackingTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST  # On-demand pricing - no need to provision capacity
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH  # Partition key
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES  # For event streaming (optional)
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${TableName}-table'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Experiment
+          Value: ASR-S4
+        - Key: Component
+          Value: TrackingService
+
+Outputs:
+  TableName:
+    Description: Name of the DynamoDB table
+    Value: !Ref TrackingTable
+    Export:
+      Name: !Sub '${Environment}-tracking-table-name'
+  
+  TableArn:
+    Description: ARN of the DynamoDB table
+    Value: !GetAtt TrackingTable.Arn
+    Export:
+      Name: !Sub '${Environment}-tracking-table-arn'
+  
+  TableStreamArn:
+    Description: Stream ARN for the DynamoDB table (if needed for event processing)
+    Value: !GetAtt TrackingTable.StreamArn
+    Export:
+      Name: !Sub '${Environment}-tracking-table-stream-arn'
+  
+  TableStatus:
+    Description: Status of the table
+    Value: CREATING
+
+# How to Deploy:
+# aws cloudformation create-stack \
+#   --stack-name provesi-tracking-table \
+#   --template-body file://dynamodb-template.yaml \
+#   --parameters ParameterKey=TableName,ParameterValue=tracking ParameterKey=Environment,ParameterValue=provesi \
+#   --region us-east-1
+#
+# Watch deployment:
+# aws cloudformation describe-stacks \
+#   --stack-name provesi-tracking-table \
+#   --region us-east-1 \
+#   --query 'Stacks[0].StackStatus'
